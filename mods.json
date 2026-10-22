@@ -53,6 +53,12 @@
       "name": "MiSide Menu",
       "repo": "ZhulinskiiDanil/MiSide",
       "description": "Geometry Dash's screens in the style of MiSide's interface, with an animated 3D Mita"
+    },
+    {
+      "id": "zhulis.session-tracker",
+      "name": "Session Tracker",
+      "repo": "ZhulinskiiDanil/session-tracker",
+      "description": "Sessions, play time and attempts per level, with copies of a level counted as one"
     }
   ]
 }
