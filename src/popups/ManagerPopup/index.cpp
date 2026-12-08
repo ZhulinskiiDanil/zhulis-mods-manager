@@ -12,6 +12,7 @@ using namespace manager;
 static constexpr float POPUP_WIDTH = 400.f;
 static constexpr float POPUP_HEIGHT = 260.f;
 static constexpr float PADDING = 12.f;
+static constexpr auto DISCORD_URL = "https://discord.gg/duuG4RqJKh";
 // Between the list's background and its rows
 static constexpr float INSET = 5.f;
 static constexpr float ROW_HEIGHT = 50.f;
@@ -54,7 +55,7 @@ bool ManagerPopup::init()
   refreshSpr->setScale(.7f);
   auto refreshBtn = CCMenuItemSpriteExtra::create(refreshSpr, this, menu_selector(ManagerPopup::onRefresh));
   refreshBtn->setID("refresh-button"_spr);
-  m_buttonMenu->addChildAtPosition(refreshBtn, Anchor::TopRight, {-22.f, -22.f});
+  m_buttonMenu->addChildAtPosition(refreshBtn, Anchor::TopRight, {-50.f, -22.f});
 
   auto updateAllSpr = ButtonSprite::create("Update all", "goldFont.fnt", "GJ_button_01.png", .8f);
   updateAllSpr->setScale(.5f);
@@ -86,14 +87,26 @@ bool ManagerPopup::init()
   m_mainLayer->addChildAtPosition(m_statusLabel, Anchor::Center, {0.f, -8.f});
 
   // ! --- Settings --- !
-  // The same settings as on the mod's page in Geode, without leaving the list
+  // The same settings as on the mod's page in Geode, without leaving the list. Right of the refresh
+  // button and the same size
   auto settingsSpr = CircleButtonSprite::createWithSpriteFrameName(
       "geode.loader/settings.png", 1.f, CircleBaseColor::DarkPurple, CircleBaseSize::Small);
-  settingsSpr->setScale(.55f);
+  settingsSpr->setScale(.7f);
   auto settingsBtn = CCMenuItemExt::createSpriteExtra(settingsSpr, [](auto)
                                                       { openSettingsPopup(Mod::get()); });
   settingsBtn->setID("settings-button"_spr);
-  m_buttonMenu->addChildAtPosition(settingsBtn, Anchor::BottomRight, {-20.f, 14.f});
+  m_buttonMenu->addChildAtPosition(settingsBtn, Anchor::TopRight, {-22.f, -22.f});
+
+  // ! --- Discord --- !
+  // The community server of Zhulis mods, the same invite as in mod.json. Left of the refresh button
+  // and the same size
+  auto discordSpr = CCSprite::createWithSpriteFrameName("gj_discordIcon_001.png");
+  if (auto size = discordSpr->getContentSize(); size.width > 0)
+    discordSpr->setScale(refreshSpr->getScaledContentWidth() / size.width);
+  auto discordBtn = CCMenuItemExt::createSpriteExtra(discordSpr, [](auto)
+                                                     { web::openLinkInBrowser(DISCORD_URL); });
+  discordBtn->setID("discord-button"_spr);
+  m_buttonMenu->addChildAtPosition(discordBtn, Anchor::TopRight, {-78.f, -22.f});
 
   // Deferred: a click handler may trigger a rebuild that removes its own button
   m_subscription = Manager::get().subscribe([this]

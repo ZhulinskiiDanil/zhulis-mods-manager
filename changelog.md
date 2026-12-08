@@ -7,7 +7,7 @@
  * A download can be cancelled, and its status is just the percentage
  * Fixed the progress filling up and starting over on big downloads; they also no longer stop after two minutes
  * Developer tools are in a section of their own, listed with the new "Show developer tools" setting
- * A settings button in the mods list
+ * Settings and Discord buttons in the mods list, next to refresh
  * AskDash, Mod Profiler and Crash Doctor are no longer tracked
  * A release that doesn't fit your GD or Geode version no longer blocks updates: it's remembered, and the newest release that fits is offered instead
  * Release notes only leave out their Install section, the notes after it used to be cut off too
