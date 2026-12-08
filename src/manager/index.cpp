@@ -1,6 +1,8 @@
 #include "index.hpp"
 
 #include <Geode/ui/GeodeUI.hpp>
+#include <Geode/utils/crypto.hpp>
+#include <asp/fs/fs.hpp>
 
 #include "../cache/index.hpp"
 #include "../geodeindex/index.hpp"
@@ -16,7 +18,7 @@ Manager &Manager::get()
 
 static bool isBusy(Status status)
 {
-  return status == Status::Downloading || status == Status::Downloaded || status == Status::Changed;
+  return status == Status::Downloading || status == Status::Downloaded;
 }
 
 // ! --- Installed nightlies --- !
@@ -57,6 +59,102 @@ static std::optional<github::Nightly> nightlyFromCache(cache::Entry const &entry
   return github::nightlyFromJson(matjson::parse(entry.body).unwrapOrDefault());
 }
 
+// ! --- Incompatible releases --- !
+// A release whose package turned out not to fit this GD and Geode on install: the safety net for
+// releases whose target couldn't be looked up beforehand
+
+static constexpr std::string_view INCOMPATIBLE_KEY = "incompatible";
+
+// Changes with a GD or Geode update, which is when the saved list stops being true
+static std::string compatEnv()
+{
+  return fmt::format("{}-{}", Loader::get()->getGameVersion(), Loader::get()->getVersion().toVString());
+}
+
+static matjson::Value incompatibleList()
+{
+  auto saved = Mod::get()->getSavedValue<matjson::Value>(INCOMPATIBLE_KEY, matjson::Value::object());
+
+  if (!saved.isObject() || saved["env"].asString().unwrapOr("") != compatEnv() || !saved["tags"].isArray())
+    return matjson::Value::array();
+
+  return saved["tags"];
+}
+
+static std::string incompatibleEntry(std::string const &id, std::string const &tag)
+{
+  return id + "@" + tag;
+}
+
+// The saved entry of a release, null if it isn't in the list
+static matjson::Value const *findIncompatible(matjson::Value const &list, std::string const &id, std::string const &tag)
+{
+  auto entry = incompatibleEntry(id, tag);
+
+  for (auto const &item : list)
+  {
+    if (item["key"].asString().unwrapOr("") == entry)
+      return &item;
+  }
+
+  return nullptr;
+}
+
+static void markIncompatible(std::string const &id, std::string const &tag, std::string const &gd, std::string const &geode)
+{
+  auto list = incompatibleList();
+
+  if (!findIncompatible(list, id, tag))
+    list.push(matjson::makeObject({{"key", incompatibleEntry(id, tag)}, {"gd", gd}, {"geode", geode}}));
+
+  Mod::get()->setSavedValue(INCOMPATIBLE_KEY, matjson::makeObject({{"env", compatEnv()}, {"tags", list}}));
+}
+
+// ! --- Release targets --- !
+// The mod.json at a release tag never changes, so it's kept for good
+
+static constexpr size_t MAX_COMPAT_CHECKS = 8;
+
+static std::string modJsonCacheKey(std::string const &id, std::string const &tag)
+{
+  return fmt::format("modjson-{}-{}", id, tag);
+}
+
+// An empty body is a tag without a readable mod.json: the release stays unknown
+static void applyModJson(github::Release &release, std::string const &body)
+{
+  auto json = matjson::parse(body);
+
+  if (body.empty() || json.isErr() || !json.unwrap().isObject())
+    return;
+
+  auto metadata = ModMetadata::create(json.unwrap());
+
+  if (metadata.hasErrors())
+    return;
+
+  release.targetGD = metadata.getGameVersion().value_or("");
+  release.targetGeode = metadata.getGeodeVersion().toVString();
+  release.compat = metadata.checkTargetVersions().isOk() ? github::Compat::Yes : github::Compat::No;
+}
+// ! --- Geode Index cache --- !
+
+static std::string indexCacheKey(std::string const &id)
+{
+  return "index-" + id;
+}
+
+// An empty body is a mod that isn't on the index
+static std::optional<VersionInfo> indexFromCache(cache::Entry const &entry)
+{
+  auto version = VersionInfo::parse(entry.body);
+
+  if (version.isErr())
+    return std::nullopt;
+
+  return version.unwrap();
+}
+
 // ! --- Fetching --- !
 
 void Manager::refresh(bool force)
@@ -68,6 +166,7 @@ void Manager::refresh(bool force)
   m_force = force;
   m_releaseTasks.clear();
   m_indexTasks.clear();
+  m_compatTasks.clear();
 
   for (auto &state : m_mods)
   {
@@ -93,8 +192,14 @@ void Manager::onRegistry(web::WebResponse const &response)
   else
     setMods(entries.unwrap());
 
+  // A mod answered from the cache alone finishes right here, before the others have started
+  m_starting = true;
+
   for (auto const &state : m_mods)
     fetchMod(state.entry.id);
+
+  m_starting = false;
+  finishRequest("");
 }
 
 void Manager::setMods(std::vector<registry::ModEntry> entries)
@@ -116,6 +221,12 @@ void Manager::setMods(std::vector<registry::ModEntry> entries)
   }
   else
     std::rotate(entries.begin(), self, self + 1);
+
+  // ! --- Developer tools --- !
+  // Listed only on request, the manager itself always is
+  if (!Mod::get()->getSettingValue<bool>("show-dev-mods"))
+    std::erase_if(entries, [&](auto const &entry)
+                  { return entry.dev && entry.id != selfID; });
 
   std::vector<ModState> mods;
 
@@ -172,8 +283,15 @@ void Manager::fetchMod(std::string const &id)
   if (nightly)
     loadNightly(id, true);
 
-  m_indexTasks[id].spawn(geodeindex::fetchLatest(id), [this, id](web::WebResponse response)
-                         { onIndex(id, response); });
+  // Not rate limited like GitHub, but still a request per mod on every start
+  if (auto cachedIndex = cache::load(indexCacheKey(id)); cachedIndex && !m_force && cache::isFresh(*cachedIndex))
+  {
+    state->indexVersion = indexFromCache(*cachedIndex);
+    finishRequest(id);
+  }
+  else
+    m_indexTasks[id].spawn(geodeindex::fetchLatest(id), [this, id](web::WebResponse response)
+                           { onIndex(id, response); });
 
   auto cached = cache::load(state->entry.repo);
 
@@ -181,7 +299,7 @@ void Manager::fetchMod(std::string const &id)
   if (cached && !m_force && cache::isFresh(*cached))
   {
     setReleases(*state, cached->body, "");
-    finishRequest(id);
+    resolveCompat(id);
     return;
   }
 
@@ -219,7 +337,56 @@ void Manager::onRelease(std::string const &id, web::WebResponse const &response)
       setReleases(*state, std::nullopt, github::describeError(response));
   }
 
+  resolveCompat(id);
+}
+
+void Manager::resolveCompat(std::string const &id)
+{
+  auto state = findMut(id);
+
+  if (!state)
+    return finishRequest(id);
+
+  size_t checked = 0;
+
+  for (auto &release : state->releases)
+  {
+    if (release.compat == github::Compat::No)
+      continue;
+
+    if (release.compat == github::Compat::Yes || checked++ == MAX_COMPAT_CHECKS)
+      break;
+
+    if (auto cached = cache::load(modJsonCacheKey(id, release.tag)))
+    {
+      applyModJson(release, cached->body);
+
+      // It fits, or it can't be told: either way this is the release to offer
+      if (release.compat != github::Compat::No)
+        break;
+
+      continue;
+    }
+
+    m_compatTasks[id].spawn(
+        github::fetchModJson(state->entry.repo, release.tag),
+        [this, id, tag = release.tag](web::WebResponse response)
+        { onModJson(id, tag, response); });
+    return;
+  }
+
   finishRequest(id);
+}
+
+void Manager::onModJson(std::string const &id, std::string const &tag, web::WebResponse const &response)
+{
+  // No mod.json at the tag is an answer too. Anything else is a failed request: the release stays
+  // unknown for now and its package is checked on install
+  if (!response.ok() && response.code() != 404)
+    return finishRequest(id);
+
+  cache::save(modJsonCacheKey(id, tag), {"", response.ok() ? response.string().unwrapOr("") : ""});
+  resolveCompat(id);
 }
 
 void Manager::setReleases(ModState &state, std::optional<std::string> const &body, std::string error)
@@ -236,16 +403,44 @@ void Manager::setReleases(ModState &state, std::optional<std::string> const &bod
   auto releases = github::parseReleases(
       *body, state.entry.id, Mod::get()->getSettingValue<bool>("include-prereleases"));
 
-  if (releases.isOk())
-    state.releases = releases.unwrap();
-  else
+  if (releases.isErr())
+  {
     state.error = releases.unwrapErr();
+    return;
+  }
+
+  state.releases = releases.unwrap();
+
+  auto incompatible = incompatibleList();
+
+  for (auto &release : state.releases)
+  {
+    if (auto entry = findIncompatible(incompatible, state.entry.id, release.tag))
+    {
+      release.compat = github::Compat::No;
+      release.targetGD = (*entry)["gd"].asString().unwrapOr("");
+      release.targetGeode = (*entry)["geode"].asString().unwrapOr("");
+    }
+  }
 }
 
 void Manager::onIndex(std::string const &id, web::WebResponse const &response)
 {
   if (auto state = findMut(id))
-    state->indexVersion = geodeindex::parseLatest(response);
+  {
+    auto key = indexCacheKey(id);
+
+    // A 404 is an answer too: the mod isn't on the index
+    if (response.ok() || response.code() == 404)
+    {
+      state->indexVersion = geodeindex::parseLatest(response);
+      cache::save(key, {"", state->indexVersion ? state->indexVersion->toVString() : ""});
+    }
+    else if (auto cached = cache::load(key))
+      state->indexVersion = indexFromCache(*cached);
+    else
+      state->indexVersion.reset();
+  }
 
   finishRequest(id);
 }
@@ -342,8 +537,8 @@ void Manager::finishRequest(std::string const &id)
       updateStatus(*state);
   }
 
-  m_loading = std::ranges::any_of(m_mods, [](auto const &mod)
-                                  { return mod.pending > 0; });
+  m_loading = m_starting || std::ranges::any_of(m_mods, [](auto const &mod)
+                                                { return mod.pending > 0; });
   m_loaded = !m_loading;
 
   notify();
@@ -361,11 +556,33 @@ void Manager::updateStatus(ModState &state)
   else
     state.installed.reset();
 
+  state.incompatible.reset();
+
   // Turned off in Geode: updates wait until it's on again
   if (state.installed && !mod->isOrWillBeEnabled())
   {
     state.status = Status::Disabled;
     return;
+  }
+
+  // ! --- Incompatible --- !
+  // The installed build is for another GD or Geode (after a game update), so it can't load
+  if (state.installed)
+  {
+    auto const &metadata = mod->getMetadata();
+
+    if (metadata.checkTargetVersions().isErr())
+      state.incompatible = Incompatible{
+          state.installed->toVString() + " (installed)",
+          metadata.getGameVersion().value_or(""),
+          metadata.getGeodeVersion().toVString(),
+      };
+  }
+  // Nothing installed and no release fits: the newest one says what it's for
+  else if (!state.latest() && !state.releases.empty())
+  {
+    auto const &newest = state.releases.front();
+    state.incompatible = Incompatible{newest.tag, newest.targetGD, newest.targetGeode};
   }
 
   state.installedNightly = installedNightly(state.entry.id);
@@ -392,13 +609,16 @@ void Manager::updateStatus(ModState &state)
     return;
   }
 
-  if (!latest)
+  if (latest && installed && *installed < latest->version)
+    state.status = Status::UpdateAvailable;
+  // Nothing to move to: saying "up to date" about a build that can't load would mislead
+  else if (state.incompatible)
+    state.status = Status::Incompatible;
+  else if (!latest)
     state.status = state.error.empty() ? Status::NoRelease : Status::Error;
   else if (!installed)
     state.status = Status::NotInstalled;
   // A newer build installed some other way is left alone
-  else if (*installed < latest->version)
-    state.status = Status::UpdateAvailable;
   else
     state.status = Status::UpToDate;
 }
@@ -415,23 +635,24 @@ void Manager::install(std::string const &id, std::optional<std::string> tag)
   if (!tag && state->nightlyUpdate)
     return installNightly(id);
 
-  if (state->releases.empty())
-    return;
-
-  auto release = state->releases.front();
+  auto chosen = state->latest();
 
   if (tag)
   {
     auto it = std::ranges::find_if(state->releases, [&](auto const &release)
                                    { return release.tag == *tag; });
 
-    if (it == state->releases.end())
-      return;
-
-    release = *it;
+    chosen = it == state->releases.end() ? nullptr : &*it;
   }
 
+  if (!chosen)
+    return;
+
+  auto release = *chosen;
+
+  log::info("Downloading {} {}", id, release.tag);
   startDownload(*state, false);
+  state->installingLatest = !tag;
 
   m_downloadTasks[id].spawn(
       github::download(release.assetUrl, progressCallback(id)),
@@ -471,9 +692,41 @@ Function<void(web::WebProgress const &)> Manager::progressCallback(std::string c
   // Progress callbacks already run on the main thread
   return [this, id](web::WebProgress const &progress)
   {
-    if (auto state = findMut(id))
-      state->progress = progress.downloadProgress().value_or(0.f) / 100.f;
+    // The redirects on the way to the file report a body of their own, which made the bar fill up
+    // and start over. Nothing a mod ships is this small
+    static constexpr size_t MIN_FILE_SIZE = 16 * 1024;
+
+    auto state = findMut(id);
+
+    if (!state || state->status != Status::Downloading || progress.downloadTotal() < MIN_FILE_SIZE)
+      return;
+
+    // Never backwards
+    state->progress = std::max(state->progress, progress.downloadProgress().value_or(0.f) / 100.f);
   };
+}
+
+void Manager::cancel(std::string const &id)
+{
+  auto state = findMut(id);
+
+  if (!state || state->status != Status::Downloading)
+    return;
+
+  log::info("Cancelled downloading {}", id);
+  m_downloadTasks[id].cancel();
+
+  state->status = Status::Loading;
+  state->progress = 0.f;
+  updateStatus(*state);
+  notify();
+
+  // Mods that did download in the same batch still need their prompt
+  bool downloading = std::ranges::any_of(m_mods, [](auto const &mod)
+                                         { return mod.status == Status::Downloading; });
+
+  if (!downloading)
+    promptRestart();
 }
 
 void Manager::installAll()
@@ -573,11 +826,13 @@ void Manager::onNightlyDownload(std::string const &id, github::Nightly const &ni
 
   auto &unzip = archive.unwrap();
   auto entries = unzip.getEntries();
-  auto entry = std::ranges::find(entries, std::filesystem::path(id + ".geode"));
+  auto entry = std::ranges::find_if(entries, [&](auto const &path)
+                                    { return path.string() == id + ".geode"; });
 
+  // asp::fs extensions come without the dot
   if (entry == entries.end())
     entry = std::ranges::find_if(entries, [](auto const &path)
-                                 { return path.extension() == ".geode"; });
+                                 { return path.extension() == std::string_view("geode"); });
 
   if (entry == entries.end())
     return failInstall(*state, "The build has no .geode file");
@@ -595,112 +850,82 @@ void Manager::onNightlyDownload(std::string const &id, github::Nightly const &ni
   installPackage(*state, temp, nightly.label(), nightly.sha);
 }
 
-// ! --- What's new --- !
-// The notes of what was installed, shown after the restart that loads it
-
-static constexpr std::string_view WHATS_NEW_KEY = "whats-new";
-
-static void rememberWhatsNew(ModState const &state, std::string const &label, VersionInfo const &version, bool nightly)
-{
-  std::string notes;
-
-  if (nightly && state.nightly)
-    notes = fmt::format("Nightly build of `{}`: {}", state.nightly->shortSha(), state.nightly->message);
-  else
-  {
-    auto release = std::ranges::find_if(state.releases, [&](auto const &release)
-                                        { return release.tag == label; });
-    if (release != state.releases.end())
-      notes = release->body;
-  }
-
-  auto saved = Mod::get()->getSavedValue<matjson::Value>(WHATS_NEW_KEY, matjson::Value::array());
-  auto list = matjson::Value::array();
-
-  // A newer install of the same mod replaces the older one
-  if (saved.isArray())
-  {
-    for (auto const &item : saved)
-    {
-      if (item["id"].asString().unwrapOr("") != state.entry.id)
-        list.push(item);
-    }
-  }
-
-  list.push(matjson::makeObject({
-      {"id", state.entry.id},
-      {"name", state.entry.name},
-      {"version", version.toVString()},
-      {"title", label},
-      {"notes", notes},
-  }));
-  Mod::get()->setSavedValue(WHATS_NEW_KEY, list);
-}
-
-std::optional<std::string> manager::takeWhatsNew()
-{
-  auto saved = Mod::get()->getSavedValue<matjson::Value>(WHATS_NEW_KEY, matjson::Value::array());
-  Mod::get()->setSavedValue(WHATS_NEW_KEY, matjson::Value::array());
-
-  if (!saved.isArray())
-    return std::nullopt;
-
-  std::string text;
-
-  for (auto const &item : saved)
-  {
-    auto id = item["id"].asString().unwrapOr("");
-    auto version = item["version"].asString().unwrapOr("");
-    auto mod = Loader::get()->getInstalledMod(id);
-
-    // Only what actually loaded: a failed or replaced install says nothing
-    if (!mod || mod->getVersion().toVString() != version)
-      continue;
-
-    auto notes = item["notes"].asString().unwrapOr("");
-    text += fmt::format("# {} {}\n\n{}\n\n", item["name"].asString().unwrapOr(id), item["title"].asString().unwrapOr(version),
-                        notes.empty() ? "No notes." : notes);
-  }
-
-  if (text.empty())
-    return std::nullopt;
-  return text;
-}
-
-void Manager::installPackage(ModState &state, std::filesystem::path const &temp,
+void Manager::installPackage(ModState &state, asp::fs::Path const &temp,
                              std::string label, std::optional<std::string> nightlySha)
 {
   auto const &id = state.entry.id;
   auto target = dirs::getModsDir() / (id + ".geode");
-  std::error_code ec;
 
   // ! --- Compatibility --- !
   auto metadata = ModMetadata::createFromGeodeFile(temp);
   std::optional<std::string> invalid;
+  bool incompatible = false;
 
   if (metadata.hasErrors())
     invalid = fmt::format("Invalid mod package: {}", metadata.getErrors().front());
   else if (metadata.getID() != id)
     invalid = fmt::format("The package is for another mod ({})", metadata.getID());
   else if (auto compatible = metadata.checkTargetVersions(); compatible.isErr())
+  {
     invalid = fmt::format("{} isn't compatible: {}", label, compatible.unwrapErr());
+    incompatible = true;
+  }
 
   if (invalid)
   {
-    std::filesystem::remove(temp, ec);
+    (void)asp::fs::remove(temp);
+
+    // ! --- The next release that fits --- !
+    if (incompatible && !nightlySha)
+    {
+      auto gd = metadata.getGameVersion().value_or("");
+      auto geode = metadata.getGeodeVersion().toVString();
+
+      markIncompatible(id, label, gd, geode);
+
+      for (auto &release : state.releases)
+      {
+        if (release.tag == label)
+        {
+          release.compat = github::Compat::No;
+          release.targetGD = gd;
+          release.targetGeode = geode;
+        }
+      }
+
+      auto next = state.latest();
+
+      // "Update" goes on to the release before it, as long as that is still an update
+      if (state.installingLatest && next && (!state.installed || *state.installed < next->version))
+      {
+        log::warn("{}: {}, trying {}", id, *invalid, next->tag);
+        state.status = Status::Loading;
+        notify();
+
+        // Deferred: this runs inside the download task that the next install replaces
+        Loader::get()->queueInMainThread([id]
+                                         { Manager::get().install(id); });
+        return;
+      }
+
+      // Nothing newer fits: the mod goes back to what it is without that release
+      failInstall(state, *invalid);
+      updateStatus(state);
+      notify();
+      return;
+    }
+
     return failInstall(state, *invalid);
   }
 
-  std::filesystem::rename(temp, target, ec);
-
-  if (ec)
+  // Replaces the installed file
+  if (asp::fs::rename(temp, target).isErr())
   {
-    std::filesystem::remove(temp, ec);
+    (void)asp::fs::remove(temp);
     return failInstall(state, "Can't replace the installed mod file");
   }
 
   saveInstalledNightly(id, nightlySha.value_or(""), metadata.getVersion());
-  rememberWhatsNew(state, label, metadata.getVersion(), nightlySha.has_value());
 
   state.status = Status::Downloaded;
   state.downloadedTag = std::move(label);
@@ -805,51 +1030,6 @@ ModState const *Manager::find(std::string_view id) const
   return const_cast<Manager *>(this)->findMut(id);
 }
 
-// ! --- Enable, uninstall --- !
-
-void Manager::enable(std::string const &id)
-{
-  auto state = findMut(id);
-  auto mod = Loader::get()->getInstalledMod(id);
-
-  if (!state || !mod)
-    return;
-
-  if (auto result = mod->enable(); !result)
-  {
-    Notification::create(fmt::format("Can't enable {}: {}", state->entry.name, result.unwrapErr()), NotificationIcon::Error)->show();
-    return;
-  }
-
-  state->status = Status::Changed;
-  state->change = "Enabled";
-  notify();
-}
-
-void Manager::uninstall(std::string const &id)
-{
-  auto state = findMut(id);
-  auto mod = Loader::get()->getInstalledMod(id);
-
-  // The manager can't take itself away from here
-  if (!state || !mod || mod == Mod::get())
-    return;
-
-  if (auto result = mod->uninstall(false); !result)
-  {
-    Notification::create(fmt::format("Can't uninstall {}: {}", state->entry.name, result.unwrapErr()), NotificationIcon::Error)->show();
-    return;
-  }
-
-  // A nightly that is gone can't be the installed one anymore
-  Mod::get()->getSaveContainer().erase(nightlyKey(id, "sha"));
-  Mod::get()->getSaveContainer().erase(nightlyKey(id, "version"));
-
-  state->status = Status::Changed;
-  state->change = "Uninstalled";
-  notify();
-}
-
 size_t Manager::updatesCount() const
 {
   return std::ranges::count_if(m_mods, [](auto const &mod)
@@ -896,10 +1076,11 @@ char const *manager::statusText(Status status)
   case Status::Downloading:
     return "Downloading...";
   case Status::Downloaded:
-  case Status::Changed:
     return "Restart to apply";
   case Status::Disabled:
     return "Disabled";
+  case Status::Incompatible:
+    return "Not compatible";
   case Status::Error:
     return "Error";
   }
@@ -916,6 +1097,9 @@ std::string manager::changelog(ModState const &state)
 
   for (auto const &release : state.releases)
   {
+    if (release.compat == github::Compat::No)
+      continue;
+
     if (state.installed && release.version <= *state.installed)
       break;
 

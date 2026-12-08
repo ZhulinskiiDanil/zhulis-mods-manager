@@ -1,0 +1,4 @@
+#pragma once
+
+// Generated from mods.json, don't edit
+static constexpr char const *BUILTIN_REGISTRY = R"registry(@MODS_JSON@)registry";

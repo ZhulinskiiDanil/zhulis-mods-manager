@@ -9,6 +9,14 @@ namespace github
   // Only repos of this owner are trusted
   constexpr std::string_view ALLOWED_OWNER = "ZhulinskiiDanil";
 
+  // Whether a release fits the running GD and Geode, from the mod.json at its tag
+  enum class Compat
+  {
+    Unknown, // not looked up, or the mod.json couldn't be read: the package is checked on install
+    Yes,
+    No,
+  };
+
   struct Release
   {
     geode::VersionInfo version;
@@ -17,12 +25,11 @@ namespace github
     std::string sha256; // empty if GitHub didn't provide a digest
     std::string body;
     bool prerelease = false;
-    std::string published; // "2026-10-10T13:54:42Z"
-    int64_t size = 0;      // of the .geode, in bytes
-  };
 
-  // "today", "yesterday", "3 days ago", "2 months ago" for a GitHub timestamp, empty if it can't be read
-  std::string ago(std::string_view timestamp);
+    Compat compat = Compat::Unknown;
+    std::string targetGD;    // what the release is built for, when known
+    std::string targetGeode;
+  };
 
   // Nightly builds are this workflow artifact of the default branch
   constexpr std::string_view NIGHTLY_ARTIFACT = "Build Output";
@@ -46,6 +53,10 @@ namespace github
 
   // Sends If-None-Match when an ETag is given, GitHub answers 304 without the body
   arc::Future<geode::utils::web::WebResponse> fetchReleases(std::string const &repo, std::string const &etag);
+
+  // The mod.json of the repo at a release tag: says what the release targets without downloading it.
+  // Not an API request, so it doesn't count towards the rate limit
+  arc::Future<geode::utils::web::WebResponse> fetchModJson(std::string const &repo, std::string const &tag);
 
   // Releases that ship `<modID>.geode` (or any .geode), newest first
   geode::Result<std::vector<Release>> parseReleases(

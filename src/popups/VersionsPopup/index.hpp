@@ -12,6 +12,9 @@ class VersionsPopup : public geode::Popup
 private:
   std::string m_modID;
   ScrollLayer *m_list = nullptr;
+  // Rows that stay in view: the recommended release above the list, the repo below it
+  CCNode *m_recommendedSlot = nullptr;
+  CCNode *m_repoSlot = nullptr;
   std::optional<size_t> m_subscription;
 
   ~VersionsPopup();
@@ -22,13 +25,14 @@ private:
   void onRebuild(float);
   CCNode *createRowBase(std::string const &id, float width, float height);
   CCNode *createNightlyRow(manager::ModState const &state, float width);
-  CCNode *createRow(manager::ModState const &state, github::Release const &release, float width);
+  // `recommended` for the pinned row of the newest release that fits the running game
+  CCNode *createRow(manager::ModState const &state, github::Release const &release, float width, bool recommended);
+  // In the recommended slot when no release is known to fit
+  CCNode *createNoRecommendedRow(manager::ModState const &state, float width);
   // The installed version when it isn't one of the releases
   CCNode *createInstalledRow(manager::ModState const &state, float width);
   // The repo on GitHub, for its README, issues and every release note
   CCNode *createRepoRow(manager::ModState const &state, float width);
-  // Last in the list, for an installed mod other than the manager
-  CCNode *createUninstallRow(manager::ModState const &state, float width);
 
 public:
   static VersionsPopup *create(std::string modID);

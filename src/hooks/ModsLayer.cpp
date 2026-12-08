@@ -131,7 +131,7 @@ static void applyModPopup(FLAlertLayer *popup, std::string_view id)
 static void mark(CCNode *node, std::string_view id)
 {
   if (!node->getUserObject("mod-id"_spr))
-    node->setUserObject("mod-id"_spr, CCString::create(gd::string(std::string(id))));
+    node->setUserObject("mod-id"_spr, CCString::create(std::string(id)));
 }
 
 static void refreshNode(CCNode *node)

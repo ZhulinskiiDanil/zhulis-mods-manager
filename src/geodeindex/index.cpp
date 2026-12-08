@@ -8,7 +8,7 @@ arc::Future<web::WebResponse> geodeindex::fetchLatest(std::string const &modID)
 {
   web::WebRequest request;
   request.userAgent("zhulis-mods-manager");
-  request.timeout(std::chrono::seconds(15));
+  request.timeout(asp::Duration::fromSecs(15));
 
   return github::send(
       std::move(request),

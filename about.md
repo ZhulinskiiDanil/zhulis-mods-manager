@@ -17,8 +17,7 @@ Mods with a newer GitHub release also get a <cy>GitHub vX</c> label in the mods 
 
 ## Tracked mods
 
-- <cj>Blitzkrieg</c>
-- <cj>AskDash</c>
+- <cj>Blitzkrieg</c>, <cj>Icon Mayhem</c>, <cj>MiSide Menu</c>, <cj>Session Tracker</c>
 - <cj>Zhulis Mods Manager</c> itself, so it keeps itself up to date
 
 New mods are added to the list online, no manager update needed.
@@ -40,4 +39,4 @@ If you already have a newer version, the manager leaves it alone. Mods that are 
 
 - **Check for updates on startup**: on by default
 - **Include pre-releases**: offer GitHub pre-releases too
-- **Registry URL**: where the list of tracked mods comes from. Only change it if you know what you're doing
+- **Show developer tools**: also list the mods made for mod developers

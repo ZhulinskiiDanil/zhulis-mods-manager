@@ -21,8 +21,16 @@ namespace manager
     Downloading,
     Downloaded, // waits for a restart
     Disabled,   // installed but turned off in Geode
-    Changed,    // enabled or uninstalled here, waits for a restart
+    Incompatible, // nothing here fits the running GD and Geode
     Error,
+  };
+
+  // A build that doesn't fit the running game, for the badge on the mod's logo
+  struct Incompatible
+  {
+    std::string what; // "v1.2.3" or "v1.2.3 (installed)"
+    std::string gd;   // what it's built for, empty if unknown
+    std::string geode;
   };
 
   struct ModState
@@ -36,8 +44,8 @@ namespace manager
 
     float progress = 0.f;      // 0..1 while downloading
     std::string downloadedTag; // set once downloaded
-    std::string change;        // "Enabled" or "Uninstalled" once Changed
     std::vector<std::string> missingDeps;
+    std::optional<Incompatible> incompatible; // set by updateStatus
 
     int pending = 0; // requests still running for this mod
 
@@ -49,8 +57,31 @@ namespace manager
     std::optional<std::string> installedNightly; // commit of the installed nightly build
     bool nightlyUpdate = false;                  // the update is a newer nightly, not a release
     bool installingNightly = false;              // the last install was a nightly, for Retry
+    bool installingLatest = false;               // the last install took the latest release, not a chosen tag
 
-    github::Release const *latest() const { return releases.empty() ? nullptr : &releases.front(); }
+    // The newest release that isn't known not to fit, which is what Install and Update take
+    github::Release const *latest() const
+    {
+      for (auto const &release : releases)
+      {
+        if (release.compat != github::Compat::No)
+          return &release;
+      }
+
+      return nullptr;
+    }
+
+    // The newest release known to fit the running GD and Geode
+    github::Release const *recommended() const
+    {
+      for (auto const &release : releases)
+      {
+        if (release.compat == github::Compat::Yes)
+          return &release;
+      }
+
+      return nullptr;
+    }
 
     // What "Update" installs: a release tag or a nightly label
     std::string updateName() const
@@ -72,11 +103,13 @@ namespace manager
     bool m_loading = false;
     bool m_loaded = false;
     bool m_force = false;
+    bool m_starting = false; // requests of a refresh are still being started
 
     Task m_registryTask;
     std::map<std::string, Task> m_releaseTasks;
     std::map<std::string, Task> m_indexTasks;
     std::map<std::string, Task> m_downloadTasks;
+    std::map<std::string, Task> m_compatTasks;
     std::map<std::string, NightlyTask> m_nightlyTasks;
     std::set<std::string> m_restartPrompted;
 
@@ -92,6 +125,9 @@ namespace manager
     void onRegistry(web::WebResponse const &response);
     void onRelease(std::string const &id, web::WebResponse const &response);
     void onIndex(std::string const &id, web::WebResponse const &response);
+    // Looks up what the newest releases target, newest first, until one fits. Ends the releases request
+    void resolveCompat(std::string const &id);
+    void onModJson(std::string const &id, std::string const &tag, web::WebResponse const &response);
     void finishRequest(std::string const &id);
     // `counted` when it's part of a refresh and the mod status waits for it
     void loadNightly(std::string const &id, bool counted);
@@ -102,7 +138,7 @@ namespace manager
     void onDownload(std::string const &id, github::Release const &release, web::WebResponse const &response);
     void onNightlyDownload(std::string const &id, github::Nightly const &nightly, web::WebResponse const &response);
     // Checks the downloaded package at `temp` and puts it into the mods folder
-    void installPackage(ModState &state, std::filesystem::path const &temp,
+    void installPackage(ModState &state, asp::fs::Path const &temp,
                         std::string label, std::optional<std::string> nightlySha);
     void failInstall(ModState &state, std::string error);
     void promptRestart();
@@ -122,10 +158,8 @@ namespace manager
     // Looks up the latest nightly build, cached like releases
     void fetchNightly(std::string const &id);
     void installAll();
-    // Turns a disabled mod back on, it loads after a restart
-    void enable(std::string const &id);
-    // Deletes the mod's .geode, its settings and saves stay
-    void uninstall(std::string const &id);
+    // Stops a running download, the mod goes back to what it was
+    void cancel(std::string const &id);
 
     std::vector<ModState> const &mods() const { return m_mods; }
     ModState const *find(std::string_view id) const;
@@ -143,6 +177,4 @@ namespace manager
   // Markdown with the notes of every release newer than the installed one
   std::string changelog(ModState const &state);
 
-  // The notes of what the manager installed before the last restart, once
-  std::optional<std::string> takeWhatsNew();
 }

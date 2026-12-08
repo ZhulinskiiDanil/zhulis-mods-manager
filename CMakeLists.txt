@@ -14,10 +14,16 @@ if (WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
 
-project(zhulis-mods-manager VERSION 1.3.5)
+project(zhulis-mods-manager VERSION 1.4.0)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
+
+# The built-in registry is mods.json itself, so the two can't drift apart
+file(READ mods.json MODS_JSON)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS mods.json)
+configure_file(src/registry/builtin_registry.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_registry.hpp @ONLY)
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 if (NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "Unable to find Geode SDK! Please define GEODE_SDK environment variable to point to Geode")

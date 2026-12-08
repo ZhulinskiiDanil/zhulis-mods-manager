@@ -1,10 +1,23 @@
 #include "index.hpp"
 
-#include <charconv>
-
 using namespace geode::prelude;
 
 static constexpr auto USER_AGENT = "zhulis-mods-manager";
+
+static std::string urlEncode(std::string_view text)
+{
+  std::string out;
+
+  for (unsigned char c : text)
+  {
+    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+      out += static_cast<char>(c);
+    else
+      out += fmt::format("%{:02X}", c);
+  }
+
+  return out;
+}
 
 bool github::isAllowedRepo(std::string_view repo)
 {
@@ -27,7 +40,7 @@ static web::WebRequest apiRequest()
   web::WebRequest request;
   request.userAgent(USER_AGENT);
   request.header("Accept", "application/vnd.github+json");
-  request.timeout(std::chrono::seconds(15));
+  request.timeout(asp::Duration::fromSecs(15));
   return request;
 }
 
@@ -41,11 +54,19 @@ arc::Future<web::WebResponse> github::fetchReleases(std::string const &repo, std
   return send(std::move(request), fmt::format("https://api.github.com/repos/{}/releases?per_page=30", repo));
 }
 
+arc::Future<web::WebResponse> github::fetchModJson(std::string const &repo, std::string const &tag)
+{
+  web::WebRequest request;
+  request.userAgent(USER_AGENT);
+  request.timeout(asp::Duration::fromSecs(15));
+
+  return send(std::move(request), fmt::format("https://raw.githubusercontent.com/{}/{}/mod.json", repo, urlEncode(tag)));
+}
+
 struct Asset
 {
   std::string url;
   std::string sha256;
-  int64_t size = 0;
 };
 
 static std::optional<Asset> findAsset(matjson::Value const &release, std::string const &modID)
@@ -70,13 +91,11 @@ static std::optional<Asset> findAsset(matjson::Value const &release, std::string
     auto digest = asset["digest"].asString().unwrapOr("");
     auto sha256 = digest.starts_with("sha256:") ? digest.substr(7) : "";
 
-    auto size = asset["size"].as<int64_t>().unwrapOr(0);
-
     if (name == exactName)
-      return Asset{url.unwrap(), sha256, size};
+      return Asset{url.unwrap(), sha256};
 
     if (!anyGeode && name.ends_with(".geode"))
-      anyGeode = Asset{url.unwrap(), sha256, size};
+      anyGeode = Asset{url.unwrap(), sha256};
   }
 
   return anyGeode;
@@ -88,18 +107,32 @@ static std::string gameNotes(std::string body)
 {
   std::erase(body, '\r');
 
+  // Heading level of an Install section being skipped, 0 outside of one
+  size_t skipping = 0;
+  std::string out;
+
   size_t start = 0;
   while (start < body.size())
   {
     auto end = body.find('\n', start);
     auto line = std::string_view(body).substr(start, end == std::string::npos ? std::string::npos : end - start);
-    auto title = line.substr(std::min(line.find_first_not_of('#'), line.size()));
+    auto level = std::min(line.find_first_not_of('#'), line.size());
 
-    auto name = utils::string::toLower(std::string(utils::string::trim(std::string(title))));
-    if (line.starts_with('#') && (name == "install" || name == "installation" || name == "how to install"))
+    if (level > 0)
     {
-      body.erase(start);
-      break;
+      auto name = utils::string::toLower(std::string(utils::string::trim(std::string(line.substr(level)))));
+
+      // The section ends at the next heading of the same or a higher level, the notes after it stay
+      if (name == "install" || name == "installation" || name == "how to install")
+        skipping = level;
+      else if (skipping && level <= skipping)
+        skipping = 0;
+    }
+
+    if (!skipping)
+    {
+      out += line;
+      out += '\n';
     }
 
     if (end == std::string::npos)
@@ -107,7 +140,7 @@ static std::string gameNotes(std::string body)
     start = end + 1;
   }
 
-  return std::string(utils::string::trim(body));
+  return std::string(utils::string::trim(out));
 }
 
 Result<std::vector<github::Release>> github::parseReleases(
@@ -148,8 +181,6 @@ Result<std::vector<github::Release>> github::parseReleases(
         utils::string::toLower(asset->sha256),
         gameNotes(item["body"].asString().unwrapOr("")),
         prerelease,
-        item["published_at"].asString().unwrapOr(""),
-        asset->size,
     });
   }
 
@@ -160,62 +191,7 @@ Result<std::vector<github::Release>> github::parseReleases(
   return Ok(std::move(releases));
 }
 
-// Days since 1970-01-01 for a date in the proleptic Gregorian calendar
-static int64_t daysFromCivil(int64_t year, unsigned month, unsigned day)
-{
-  year -= month <= 2;
-  int64_t era = (year >= 0 ? year : year - 399) / 400;
-  auto yearOfEra = static_cast<unsigned>(year - era * 400);
-  unsigned dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
-  unsigned dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear;
-  return era * 146097 + static_cast<int64_t>(dayOfEra) - 719468;
-}
-
-std::string github::ago(std::string_view timestamp)
-{
-  // "2026-10-10T..." is all that's needed
-  int year = 0, month = 0, day = 0;
-  auto number = [&](size_t from, size_t length, int &out)
-  {
-    auto start = timestamp.data() + from;
-    return std::from_chars(start, start + length, out).ec == std::errc();
-  };
-  if (timestamp.size() < 10 || timestamp[4] != '-' || timestamp[7] != '-' ||
-      !number(0, 4, year) || !number(5, 2, month) || !number(8, 2, day))
-    return "";
-
-  auto now = std::chrono::duration_cast<std::chrono::hours>(std::chrono::system_clock::now().time_since_epoch()).count() / 24;
-  auto days = now - daysFromCivil(year, month, day);
-
-  if (days <= 0)
-    return "today";
-  if (days == 1)
-    return "yesterday";
-  if (days < 14)
-    return fmt::format("{} days ago", days);
-  if (days < 60)
-    return fmt::format("{} weeks ago", days / 7);
-  if (days < 730)
-    return fmt::format("{} months ago", days / 30);
-  return fmt::format("{} years ago", days / 365);
-}
-
 // ! --- Nightly --- !
-
-static std::string urlEncode(std::string_view text)
-{
-  std::string out;
-
-  for (unsigned char c : text)
-  {
-    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
-      out += static_cast<char>(c);
-    else
-      out += fmt::format("%{:02X}", c);
-  }
-
-  return out;
-}
 
 static Result<matjson::Value> parseResponse(web::WebResponse const &response)
 {
@@ -385,7 +361,7 @@ arc::Future<web::WebResponse> github::download(
   web::WebRequest request;
   request.userAgent(USER_AGENT);
   request.followRedirects(true);
-  request.timeout(std::chrono::seconds(120));
+  request.timeout(asp::Duration::fromSecs(30 * 60));
   request.onProgress(std::move(onProgress));
 
   return send(std::move(request), std::move(url));

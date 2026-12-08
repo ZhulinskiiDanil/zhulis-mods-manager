@@ -7,12 +7,6 @@
       "description": "Automatic practice progression tracker for GD"
     },
     {
-      "id": "zhulis.askdash",
-      "name": "AskDash",
-      "repo": "ZhulinskiiDanil/gd-ai",
-      "description": "AI assistant: ask anything about GD in-game"
-    },
-    {
       "id": "zhulis.mods-manager",
       "name": "Zhulis Mods Manager",
       "repo": "ZhulinskiiDanil/zhulis-mods-manager",
@@ -28,31 +22,21 @@
       "id": "zhulis.improved-logger",
       "name": "Improved Logger",
       "repo": "ZhulinskiiDanil/improved-geode-logger",
-      "description": "An interactive console for the logs: groups by mod, folds repeats, search, level and mod filters"
-    },
-    {
-      "id": "zhulis.mod-profiler",
-      "name": "Mod Profiler",
-      "repo": "ZhulinskiiDanil/mod-profiler",
-      "description": "Beta: how much of each frame every installed mod takes"
-    },
-    {
-      "id": "zhulis.crash-doctor",
-      "name": "Crash Doctor",
-      "repo": "ZhulinskiiDanil/crash-doctor",
-      "description": "Beta: after a crash, where it happened, what most likely went wrong and what you did before"
+      "description": "An interactive console for the logs: groups by mod, folds repeats, search, level and mod filters",
+      "dev": true
     },
     {
       "id": "zhulis.ui-tweaker",
       "name": "UI Tweaker",
       "repo": "ZhulinskiiDanil/ui-tweaker",
-      "description": "Beta: move, scale and resize any part of the game's UI with the mouse, then copy it as ready C++ for your mod"
+      "description": "Beta: move, scale and resize any part of the game\u0027s UI with the mouse, then copy it as ready C++ for your mod",
+      "dev": true
     },
     {
       "id": "zhulis.miside-menu",
       "name": "MiSide Menu",
       "repo": "ZhulinskiiDanil/MiSide",
-      "description": "Geometry Dash's screens in the style of MiSide's interface, with an animated 3D Mita"
+      "description": "Geometry Dash\u0027s screens in the style of MiSide\u0027s interface, with an animated 3D Mita"
     },
     {
       "id": "zhulis.session-tracker",

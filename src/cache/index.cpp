@@ -15,7 +15,7 @@ bool cache::isFresh(Entry const &entry)
   return age >= 0 && age < std::chrono::duration_cast<std::chrono::seconds>(TTL).count();
 }
 
-static std::filesystem::path pathFor(std::string const &repo)
+static asp::fs::Path pathFor(std::string const &repo)
 {
   auto name = repo;
   std::ranges::replace(name, '/', '_');
@@ -42,7 +42,8 @@ std::optional<cache::Entry> cache::load(std::string const &repo)
 void cache::save(std::string const &repo, Entry const &entry)
 {
   auto path = pathFor(repo);
-  (void)utils::file::createDirectoryAll(path.parent_path());
+  if (auto parent = path.parent())
+    (void)utils::file::createDirectoryAll(*parent);
 
   auto json = matjson::makeObject({{"etag", entry.etag}, {"body", entry.body}, {"fetchedAt", now()}});
 

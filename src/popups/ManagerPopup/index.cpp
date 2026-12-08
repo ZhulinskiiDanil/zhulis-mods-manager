@@ -12,10 +12,14 @@ using namespace manager;
 static constexpr float POPUP_WIDTH = 400.f;
 static constexpr float POPUP_HEIGHT = 260.f;
 static constexpr float PADDING = 12.f;
+// Between the list's background and its rows
+static constexpr float INSET = 5.f;
 static constexpr float ROW_HEIGHT = 50.f;
 static constexpr float LOGO_SIZE = 32.f;
 // Text starts right of the logo
 static constexpr float TEXT_X = LOGO_SIZE + 14.f;
+
+static CCNode *createSectionHeader(char const *text, float width);
 
 ManagerPopup *ManagerPopup::create()
 {
@@ -68,7 +72,7 @@ bool ManagerPopup::init()
   listBG->setContentSize(listSize / listBG->getScale());
   m_mainLayer->addChildAtPosition(listBG, Anchor::Center, {0.f, -8.f});
 
-  m_list = ScrollLayer::create(listSize);
+  m_list = ScrollLayer::create({listSize.width - INSET * 2, listSize.height - INSET * 2});
   m_list->ignoreAnchorPointForPosition(false);
   m_list->m_contentLayer->setLayout(ScrollLayer::createDefaultListLayout(4.f));
   m_mainLayer->addChildAtPosition(m_list, Anchor::Center, {0.f, -8.f});
@@ -81,14 +85,15 @@ bool ManagerPopup::init()
   m_statusLabel->setScale(.4f);
   m_mainLayer->addChildAtPosition(m_statusLabel, Anchor::Center, {0.f, -8.f});
 
-  // ! --- Custom registry warning --- !
-  if (registry::isCustomUrl())
-  {
-    auto warning = CCLabelBMFont::create("Custom registry URL in use", "chatFont.fnt");
-    warning->setScale(.55f);
-    warning->setColor({255, 160, 80});
-    m_mainLayer->addChildAtPosition(warning, Anchor::Bottom, {0.f, 10.f});
-  }
+  // ! --- Settings --- !
+  // The same settings as on the mod's page in Geode, without leaving the list
+  auto settingsSpr = CircleButtonSprite::createWithSpriteFrameName(
+      "geode.loader/settings.png", 1.f, CircleBaseColor::DarkPurple, CircleBaseSize::Small);
+  settingsSpr->setScale(.55f);
+  auto settingsBtn = CCMenuItemExt::createSpriteExtra(settingsSpr, [](auto)
+                                                      { openSettingsPopup(Mod::get()); });
+  settingsBtn->setID("settings-button"_spr);
+  m_buttonMenu->addChildAtPosition(settingsBtn, Anchor::BottomRight, {-20.f, 14.f});
 
   // Deferred: a click handler may trigger a rebuild that removes its own button
   m_subscription = Manager::get().subscribe([this]
@@ -130,8 +135,9 @@ void ManagerPopup::rebuildList()
     {
     case Status::UpdateAvailable:
     case Status::Downloaded:
-    case Status::Changed:
+    case Status::Downloading:
     case Status::Disabled:
+    case Status::Incompatible:
     case Status::Error:
       return 1;
     default:
@@ -142,11 +148,22 @@ void ManagerPopup::rebuildList()
   std::vector<ModState const *> ordered;
   for (auto const &state : manager.mods())
     ordered.push_back(&state);
+  // Developer tools in a section of their own, after everything else
   std::ranges::stable_sort(ordered, [&](auto a, auto b)
-                           { return rank(*a) < rank(*b); });
+                           { return std::pair(a->entry.dev, rank(*a)) < std::pair(b->entry.dev, rank(*b)); });
+
+  bool devHeader = false;
 
   for (auto state : ordered)
+  {
+    if (state->entry.dev && !devHeader)
+    {
+      content->addChild(createSectionHeader("Developer tools", m_list->getContentWidth()));
+      devHeader = true;
+    }
+
     content->addChild(createRow(*state, m_list->getContentWidth()));
+  }
 
   content->updateLayout();
 
@@ -184,7 +201,7 @@ void ManagerPopup::onTick(float)
     auto label = row ? typeinfo_cast<CCLabelBMFont *>(row->getChildByID("status-label")) : nullptr;
 
     if (label)
-      label->setString(fmt::format("Downloading {}%", static_cast<int>(state.progress * 100.f)).c_str());
+      label->setString(fmt::format("{}%", static_cast<int>(state.progress * 100.f)).c_str());
     if (auto bar = row ? typeinfo_cast<ProgressBar *>(row->getChildByID("progress-bar")) : nullptr)
       bar->updateProgress(state.progress * 100.f);
   }
@@ -201,6 +218,34 @@ static void fitLabel(CCLabelBMFont *label, std::string text, float maxWidth, flo
     text.resize(space != std::string::npos && space > text.size() / 2 ? space : text.size() - 2);
     label->setString((text + "...").c_str());
   }
+}
+
+static CCNode *createSectionHeader(char const *text, float width)
+{
+  auto node = CCNode::create();
+  node->setContentSize({width, 16.f});
+  node->setAnchorPoint({.5f, .5f});
+
+  auto label = CCLabelBMFont::create(text, "goldFont.fnt");
+  label->setScale(.45f);
+  node->addChildAtPosition(label, Anchor::Left, {4.f, 0.f}, {0.f, .5f});
+
+  return node;
+}
+
+// What the build is for next to what is running, the long version of "Not compatible"
+static void showIncompatible(std::string const &name, Incompatible const &info)
+{
+  auto target = info.gd.empty()
+                    ? std::string("another version of the game or of Geode")
+                    : fmt::format("GD <cr>{}</c> and Geode <cr>{}</c>", info.gd, info.geode);
+
+  FLAlertLayer::create(
+      "Not compatible",
+      fmt::format("<cy>{}</c> {} is made for {}.\nYou have GD <cg>{}</c> and Geode <cg>{}</c>.",
+                  name, info.what, target, Loader::get()->getGameVersion(), Loader::get()->getVersion().toVString()),
+      "OK")
+      ->show();
 }
 
 static CCMenuItemSpriteExtra *createIconButton(char const *frame, std::function<void()> callback)
@@ -251,6 +296,33 @@ CCNode *ManagerPopup::createRow(ModState const &state, float width)
     logo->setScale(LOGO_SIZE / std::max(size.width, size.height));
   row->addChildAtPosition(logo, Anchor::Left, {8.f + LOGO_SIZE / 2.f, 0.f});
 
+  // ! --- Incompatible badge --- !
+  // On the logo's bottom right corner, a click says what the build is for
+  if (state.incompatible)
+  {
+    static constexpr float BADGE_SIZE = 15.f;
+
+    auto badge = CCSprite::createWithSpriteFrameName("geode.loader/exclamation-red.png");
+    if (!badge)
+      badge = CCSprite::createWithSpriteFrameName("geode.loader/exclamation.png");
+    if (!badge)
+      badge = CCSprite::createWithSpriteFrameName("exMark_001.png");
+
+    if (auto size = badge->getContentSize(); size.width > 0 && size.height > 0)
+      badge->setScale(BADGE_SIZE / std::max(size.width, size.height));
+
+    auto badgeBtn = CCMenuItemExt::createSpriteExtra(badge, [name = state.entry.name, info = *state.incompatible](auto)
+                                                     { showIncompatible(name, info); });
+    badgeBtn->setID("incompatible-badge");
+
+    auto badgeMenu = CCMenu::create();
+    badgeMenu->setContentSize({LOGO_SIZE, LOGO_SIZE});
+    badgeMenu->ignoreAnchorPointForPosition(false);
+    badgeMenu->setAnchorPoint({.5f, .5f});
+    badgeMenu->addChildAtPosition(badgeBtn, Anchor::BottomRight, {-3.f, 3.f});
+    row->addChildAtPosition(badgeMenu, Anchor::Left, {8.f + LOGO_SIZE / 2.f, 0.f});
+  }
+
   // ! --- Info --- !
   auto name = CCLabelBMFont::create(state.entry.name.c_str(), "bigFont.fnt");
   name->limitLabelWidth(width * .4f, .45f, .1f);
@@ -292,28 +364,23 @@ CCNode *ManagerPopup::createRow(ModState const &state, float width)
 
   if (state.status == Status::Error && !state.error.empty())
     status = state.error;
+  else if (state.status == Status::Downloading)
+    status = fmt::format("{}%", static_cast<int>(state.progress * 100.f));
   else if (state.status == Status::Downloaded && !state.missingDeps.empty())
     status = "Needs dependencies";
-  else if (state.status == Status::Changed)
-    status = fmt::format("{}, restart to apply", state.change);
-  // A local build or a nightly ahead of every release: saying when the release came out would mislead
+  // A local build or a nightly ahead of every release
   else if (auto latest = state.latest(); latest && state.installed && latest->version < *state.installed)
     status = fmt::format("Newer than {}", latest->tag);
-  // When the shown release came out
-  else if (auto latest = state.latest(); latest && state.status != Status::Loading)
-  {
-    if (auto when = github::ago(latest->published); !when.empty())
-      status += fmt::format(" - {}", when);
-  }
 
   auto statusLabel = CCLabelBMFont::create(status.c_str(), "chatFont.fnt");
   statusLabel->setID("status-label");
-  statusLabel->limitLabelWidth(width * .24f, .55f, .1f);
+  // A long error is cut off rather than shrunk until it can't be read
+  fitLabel(statusLabel, status, width * .24f, .55f, .45f);
   statusLabel->setOpacity(180);
 
   if (state.status == Status::UpdateAvailable)
     statusLabel->setColor({120, 255, 120});
-  else if (state.status == Status::Error || !state.missingDeps.empty())
+  else if (state.status == Status::Error || state.status == Status::Incompatible || !state.missingDeps.empty())
     statusLabel->setColor({255, 110, 110});
   else if (state.status == Status::Disabled)
     statusLabel->setColor({255, 200, 90});
@@ -325,7 +392,7 @@ CCNode *ManagerPopup::createRow(ModState const &state, float width)
   if (state.status == Status::Downloading)
   {
     static constexpr float BAR_WIDTH = 80.f;
-    auto bar = ProgressBar::create(ProgressBarStyle::Slider);
+    auto bar = ProgressBar::create(ProgressBar::Style::Slider);
     bar->setID("progress-bar");
     bar->showProgressLabel(false);
     bar->updateProgress(state.progress * 100.f);
@@ -383,6 +450,12 @@ CCNode *ManagerPopup::createRow(ModState const &state, float width)
   case Status::UpdateAvailable:
     action = "Update";
     break;
+  case Status::Downloading:
+    action = "Cancel";
+    buttonBG = "GJ_button_06.png";
+    onAction = [id]
+    { Manager::get().cancel(id); };
+    break;
   case Status::OnIndex:
     action = "Open";
     buttonBG = "GJ_button_02.png";
@@ -403,17 +476,7 @@ CCNode *ManagerPopup::createRow(ModState const &state, float width)
       buttonBG = "GJ_button_06.png";
     }
     break;
-  case Status::Disabled:
-    action = "Enable";
-    onAction = [id]
-    { Manager::get().enable(id); };
-    break;
-  case Status::Changed:
-    action = "Restart";
-    buttonBG = "GJ_button_02.png";
-    onAction = []
-    { game::restart(true); };
-    break;
+
   case Status::Downloaded:
     if (!state.missingDeps.empty())
     {

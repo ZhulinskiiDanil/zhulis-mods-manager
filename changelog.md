@@ -1,3 +1,19 @@
+# v1.4.0
+
+ * Updated to Geode 6.1.0 and Geometry Dash 2.2091
+ * What a release is built for is read from the mod.json at its tag, before anything is downloaded. Install and Update take the newest release that fits your game
+ * A mod that can't load on your GD or Geode has a red mark on its logo, press it to see what the build is for and what you have
+ * The versions list pins the recommended release for your GD at the top and the repo row at the bottom, marks the installed version with a green dot and says what an unfitting release is for
+ * A download can be cancelled, and its status is just the percentage
+ * Fixed the progress filling up and starting over on big downloads; they also no longer stop after two minutes
+ * Developer tools are in a section of their own, listed with the new "Show developer tools" setting
+ * A settings button in the mods list
+ * AskDash, Mod Profiler and Crash Doctor are no longer tracked
+ * A release that doesn't fit your GD or Geode version no longer blocks updates: it's remembered, and the newest release that fits is offered instead
+ * Release notes only leave out their Install section, the notes after it used to be cut off too
+ * The Geode Index answer is cached for 15 minutes like releases, one request per mod less on every start
+ * The built-in mods list is `mods.json` itself now, not a copy
+ * Removed: the Registry URL setting, the checks while playing, What's new after a restart, Enable and Uninstall (Geode does both), release dates and download sizes
 # v1.3.5
 
  * The mods list and the versions list have a scrollbar, so it shows there are more below
